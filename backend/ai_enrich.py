@@ -47,6 +47,10 @@ DEFAULT_KEY_FILE = "~/.config/tokenhub/api_key"
 DEFAULT_BASE_URL = "https://tokenhub-intl.tencentcloudmaas.com/v1"
 DEFAULT_MODELS = ["deepseek-v4.1-flash", "hy4"]
 
+# Hard cap on generated tokens for real enrichment calls, regardless of the
+# value in config.json. Keeps replies small and well within the free quota.
+MAX_TOKENS_CAP = 1024
+
 # Official TokenHub business codes for free-quota / billing (HTTP 402/403).
 # https://cloud.tencent.com/document/product/1823/131595
 QUOTA_CODES = {"401007", "401008"}  # NoFreePackage, FreeQuotaExhausted
@@ -252,9 +256,10 @@ def tokenhub_chat(
         "stream": False,
     }
     # Hy4 / DeepSeek thinking is on by default and can leave message.content
-    # empty (text goes to reasoning_content). Disable thinking for tiny probes.
-    if int(max_tokens) <= 32:
-        body["thinking"] = {"type": "disabled"}
+    # empty (text goes to reasoning_content). Disable thinking for every call,
+    # not just the tiny max_tokens<=32 probes: real enrichment calls need the
+    # answer in message.content too.
+    body["thinking"] = {"type": "disabled"}
     payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -321,9 +326,9 @@ def tokenhub_chat(
     content = ""
     try:
         msg = obj["choices"][0]["message"] or {}
+        # Only message.content is the deliverable. Thinking/reasoning text is
+        # never promoted to the report body; empty content means failure.
         content = msg.get("content") or ""
-        if not str(content).strip():
-            content = msg.get("reasoning_content") or msg.get("reasoning") or ""
     except Exception:
         content = ""
     usage = obj.get("usage") or {}
@@ -367,7 +372,8 @@ def run_tokenhub_chain(
 
     base_url = th.get("base_url") or DEFAULT_BASE_URL
     model_list = models or th.get("models") or list(DEFAULT_MODELS)
-    tokens = int(max_tokens if max_tokens is not None else th.get("max_tokens") or 4096)
+    requested = int(max_tokens if max_tokens is not None else th.get("max_tokens") or 4096)
+    tokens = min(requested, MAX_TOKENS_CAP)
     timeout = int(th.get("timeout_sec") or 180)
     out = ChainResult(ok=False)
 
